@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             label: macOS Apple Silicon (M1-M4)
             pkg_name: FaceTracker-macOS-AppleSilicon.pkg
           - os: macos-15-intel
