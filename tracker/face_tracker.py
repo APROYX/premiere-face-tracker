@@ -284,8 +284,9 @@ def main():
     prev_hist = None
     last_pct = -1
 
-    frame_gen = iter_frames_ffmpeg(args.video, args.in_sec, duration, args.fps, proc_w, proc_h)
-    if frame_gen is None:
+    if shutil.which("ffmpeg"):
+        frame_gen = iter_frames_ffmpeg(args.video, args.in_sec, duration, args.fps, proc_w, proc_h)
+    else:
         frame_gen = iter_frames_opencv(args.video, args.in_sec, args.out_sec, args.fps, proc_w, proc_h)
 
     with mp_vision.FaceLandmarker.create_from_options(options) as landmarker:
