@@ -9,11 +9,12 @@
 [![Latest Release](https://img.shields.io/github/v/release/APROYX/premiere-face-tracker?style=for-the-badge&color=2563eb&label=Download%20v2.0)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
 [![Premiere Pro](https://img.shields.io/badge/Premiere%20Pro-2020%2B%20(CEP)-9999ff?style=for-the-badge&logo=adobepremierepro&logoColor=white)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
 [![100% Local](https://img.shields.io/badge/AI%20Engine-MediaPipe%20Local-38bdf8?style=for-the-badge)](https://github.com/APROYX/premiere-face-tracker)
-[![Zero Python](https://img.shields.io/badge/Windows%20EXE-No%20Python%20Needed-34d399?style=for-the-badge)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
+[![Windows EXE](https://img.shields.io/badge/Windows-EXE%20Installer-34d399?style=for-the-badge)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
+[![macOS PKG](https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel%20PKG-a78bfa?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
 
 <br/>
 
-**[Download Windows Installer (`FaceTracker-Setup.exe`)](https://github.com/APROYX/premiere-face-tracker/releases/latest)**
+**[Download Windows (`FaceTracker-Setup.exe`) & macOS (`.pkg`) Installers](https://github.com/APROYX/premiere-face-tracker/releases/latest)**
 
 </div>
 
@@ -50,19 +51,29 @@ Face Tracker uses **MediaPipe Face Landmarker (468 landmarks)** locally on your 
 
 ---
 
-## Installation (Windows)
+## Installation
 
-### Option A: Standalone `.exe` Installer (Recommended — No Python Needed)
+### Windows — Standalone `.exe` Installer (No Python Needed)
 1. Download **`FaceTracker-Setup.exe`** from the **[Latest Release](https://github.com/APROYX/premiere-face-tracker/releases/latest)**.
 2. Double-click `FaceTracker-Setup.exe` and click **Install Plugin**.
 3. Restart Adobe Premiere Pro and open **Window → Extensions → Face Tracker**.
 
-### Option B: From Source (Developers)
+### macOS — Standalone `.pkg` Installer (No Python Needed)
+1. Download the `.pkg` for your Mac from the **[Latest Release](https://github.com/APROYX/premiere-face-tracker/releases/latest)**:
+   - **Apple Silicon (M1 / M2 / M3 / M4):** `FaceTracker-macOS-AppleSilicon.pkg`
+   - **Intel Mac:** `FaceTracker-macOS-Intel.pkg`
+2. **Right-click → Open** the `.pkg` *(if macOS Gatekeeper asks, go to System Settings → Privacy & Security → Open Anyway)* and complete the installer.
+3. Restart Adobe Premiere Pro and open **Window → Extensions → Face Tracker**.
+
+### From Source (Developers — Windows & macOS)
 Requires Python 3.10+ (`pip install mediapipe opencv-python numpy`):
-```powershell
+```bash
 git clone https://github.com/APROYX/premiere-face-tracker.git
 cd premiere-face-tracker
+# Windows:
 powershell -ExecutionPolicy Bypass -File ".\install.ps1"
+# macOS:
+chmod +x install_mac.command && ./install_mac.command
 ```
 
 ### Build the Standalone `.exe` Yourself

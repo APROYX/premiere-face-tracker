@@ -1,4 +1,5 @@
 build_tmp/
+build_tmp_mac/
 dist/
 __pycache__/
 *.pyc

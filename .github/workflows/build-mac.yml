@@ -1,0 +1,70 @@
+name: Build macOS Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach .pkg installers to"
+        required: true
+        default: "v2.0.0"
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            label: macOS Apple Silicon (M1-M4)
+            pkg_name: FaceTracker-macOS-AppleSilicon.pkg
+          - os: macos-15-intel
+            label: macOS Intel (x86_64)
+            pkg_name: FaceTracker-macOS-Intel.pkg
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install mediapipe opencv-python numpy matplotlib pyinstaller
+
+      - name: Build macOS .pkg installer
+        run: |
+          chmod +x installer/build_mac_pkg.sh
+          bash installer/build_mac_pkg.sh "${{ matrix.pkg_name }}"
+
+      - name: Smoke test standalone macOS binary
+        run: |
+          python3 -c "
+          import cv2, numpy as np
+          w = cv2.VideoWriter('/tmp/ft_smoke.mp4', cv2.VideoWriter_fourcc(*'mp4v'), 30.0, (640, 360))
+          for _ in range(12):
+              w.write(np.full((360, 640, 3), 120, dtype=np.uint8))
+          w.release()
+          "
+          ./build_tmp_mac/py_dist/face_tracker/face_tracker \
+            --video /tmp/ft_smoke.mp4 \
+            --in-sec 0 --out-sec 0.4 --fps 30 --split-cuts \
+            --output /tmp/ft_smoke.json
+          cat /tmp/ft_smoke.json
+
+      - name: Upload .pkg to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag || github.event.release.tag_name || 'v2.0.0' }}"
+          gh release upload "$TAG" "dist/${{ matrix.pkg_name }}" --clobber

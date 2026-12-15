@@ -31,6 +31,9 @@
       let extPath = cep.getSystemPath("extension");
       if (extPath.startsWith("file:///")) {
         extPath = decodeURIComponent(extPath.replace("file:///", ""));
+        if (process.platform !== "win32" && !extPath.startsWith("/")) {
+          extPath = "/" + extPath;
+        }
       }
       return path.normalize(extPath);
     }
@@ -242,19 +245,21 @@
   setInterval(pollSelection, 750);
   pollSelection();
 
-  // Resolve tracker binary: standalone face_tracker.exe (bundled) OR python face_tracker.py (dev)
+  // Resolve tracker binary: standalone face_tracker(.exe) (bundled) OR python face_tracker.py (dev)
   function getTrackerCommand(args) {
     const extDir = getExtensionDir();
-    const onedirExe = path.join(extDir, "tracker", "face_tracker", "face_tracker.exe");
-    if (fs.existsSync(onedirExe)) {
-      return { cmd: onedirExe, args: args };
+    const isWin = process.platform === "win32";
+    const binName = isWin ? "face_tracker.exe" : "face_tracker";
+    const onedirBin = path.join(extDir, "tracker", "face_tracker", binName);
+    if (fs.existsSync(onedirBin)) {
+      return { cmd: onedirBin, args: args };
     }
-    const flatExe = path.join(extDir, "tracker", "face_tracker.exe");
-    if (fs.existsSync(flatExe)) {
-      return { cmd: flatExe, args: args };
+    const flatBin = path.join(extDir, "tracker", binName);
+    if (fs.existsSync(flatBin)) {
+      return { cmd: flatBin, args: args };
     }
     const pyScript = path.join(extDir, "tracker", "face_tracker.py");
-    return { cmd: "python", args: [pyScript, ...args] };
+    return { cmd: isWin ? "python" : "python3", args: [pyScript, ...args] };
   }
 
   function runTracker(clip, outJsonPath, onProgress) {
@@ -287,7 +292,13 @@
       }
 
       const { cmd, args } = getTrackerCommand(cliArgs);
-      const child = spawn(cmd, args, { windowsHide: true });
+      const spawnOpts = { windowsHide: true };
+      if (process.platform !== "win32") {
+        spawnOpts.env = Object.assign({}, process.env, {
+          PATH: "/opt/homebrew/bin:/usr/local/bin:" + (process.env.PATH || "/usr/bin:/bin")
+        });
+      }
+      const child = spawn(cmd, args, spawnOpts);
       state.activeChild = child;
 
       let stderrBuf = "";
