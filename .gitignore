@@ -1,0 +1,7 @@
+build_tmp/
+dist/
+__pycache__/
+*.pyc
+*.spec
+.DS_Store
+Thumbs.db
