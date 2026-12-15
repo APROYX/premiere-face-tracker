@@ -58,14 +58,19 @@ if (-not $csc) { throw ".NET Framework csc.exe not found." }
 
 $outExe = Join-Path $distDir "FaceTracker-Setup.exe"
 $csFile = Join-Path $root "installer\Installer.cs"
-& $csc /nologo /target:winexe /optimize+ `
-    /out:$outExe `
-    /reference:System.Windows.Forms.dll `
-    /reference:System.Drawing.dll `
-    /reference:System.IO.Compression.dll `
-    /reference:System.IO.Compression.FileSystem.dll `
-    /resource:"$zipPath,FaceTracker.payload.zip" `
-    $csFile
+$iconFile = Join-Path $root "assets\icon.ico"
+$cscArgs = @(
+    "/nologo", "/target:winexe", "/optimize+",
+    "/out:$outExe",
+    "/reference:System.Windows.Forms.dll",
+    "/reference:System.Drawing.dll",
+    "/reference:System.IO.Compression.dll",
+    "/reference:System.IO.Compression.FileSystem.dll",
+    "/resource:$zipPath,FaceTracker.payload.zip"
+)
+if (Test-Path $iconFile) { $cscArgs += "/win32icon:$iconFile" }
+$cscArgs += $csFile
+& $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "csc.exe failed with exit code $LASTEXITCODE" }
 
 $sizeMB = [math]::Round((Get-Item $outExe).Length / 1MB, 1)

@@ -26,6 +26,7 @@ namespace FaceTrackerSetup
             );
 
             Text = "Face Tracker for Premiere Pro — Setup";
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             ClientSize = new Size(460, 270);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
