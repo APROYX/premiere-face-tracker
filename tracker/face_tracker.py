@@ -128,19 +128,31 @@ def iter_frames_opencv(video_path: str, in_sec: float, out_sec: float, fps: floa
     """Built-in OpenCV frame reader (works on any PC with no FFmpeg installed)."""
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
-        raise RuntimeError(f"Could not open video: {video_path}")
-    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, in_sec) * 1000.0)
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or fps
+        raise RuntimeError(f"Could not open video file: {os.path.basename(video_path)}")
+
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    if src_fps <= 1.0 or src_fps > 240.0:
+        src_fps = fps
+
+    # Seek to in_sec cleanly (avoid unnecessary seek at 0.0 which can fail on some MXF/Long-GOP files)
+    if in_sec > 0.02:
+        ok_seek = cap.set(cv2.CAP_PROP_POS_MSEC, in_sec * 1000.0)
+        if not ok_seek:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(in_sec * src_fps)))
+
+    duration = max(0.05, out_sec - in_sec)
+    target_frames = max(1, int(round(duration * fps)))
+    same_fps = abs(src_fps - fps) <= 0.5
     idx = 0
     try:
-        while True:
-            t_sec = in_sec + idx / fps
-            if t_sec > out_sec + 1e-4:
-                break
-            if abs(src_fps - fps) > 0.5:
+        while idx < target_frames:
+            if not same_fps and idx > 0:
+                t_sec = in_sec + idx / fps
+                if t_sec > out_sec + 1e-4:
+                    break
                 cap.set(cv2.CAP_PROP_POS_MSEC, t_sec * 1000.0)
             ok, bgr = cap.read()
-            if not ok:
+            if not ok or bgr is None:
                 break
             rgb = cv2.cvtColor(cv2.resize(bgr, (proc_w, proc_h)), cv2.COLOR_BGR2RGB)
             yield idx, rgb
@@ -284,10 +296,17 @@ def main():
     prev_hist = None
     last_pct = -1
 
-    if shutil.which("ffmpeg"):
-        frame_gen = iter_frames_ffmpeg(args.video, args.in_sec, duration, args.fps, proc_w, proc_h)
-    else:
-        frame_gen = iter_frames_opencv(args.video, args.in_sec, args.out_sec, args.fps, proc_w, proc_h)
+    def iter_frames_auto():
+        yielded = 0
+        if shutil.which("ffmpeg"):
+            for item in iter_frames_ffmpeg(args.video, args.in_sec, duration, args.fps, proc_w, proc_h):
+                yielded += 1
+                yield item
+        if yielded == 0:
+            for item in iter_frames_opencv(args.video, args.in_sec, args.out_sec, args.fps, proc_w, proc_h):
+                yield item
+
+    frame_gen = iter_frames_auto()
 
     with mp_vision.FaceLandmarker.create_from_options(options) as landmarker:
         for idx, rgb in frame_gen:

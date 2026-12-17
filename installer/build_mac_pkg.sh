@@ -67,7 +67,7 @@ pkgbuild \
   --root "$PKG_ROOT" \
   --scripts "$PKG_SCRIPTS" \
   --identifier "com.arya.premiere.facetracker" \
-  --version "2.0.0" \
+  --version "2.0.1" \
   --install-location "/" \
   "$DIST_DIR/$PKG_NAME"
 

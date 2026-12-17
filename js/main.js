@@ -59,6 +59,7 @@
   const elClipName = document.getElementById("clipName");
   const elClipBadge = document.getElementById("clipBadge");
   const elClipMeta = document.getElementById("clipMeta");
+  const elBtnReloadClip = document.getElementById("btnReloadClip");
   const elBtnPin = document.getElementById("btnPin");
 
   const elTargetHint = document.getElementById("targetHint");
@@ -105,6 +106,7 @@
     state.busy = busy;
     elBtnClear.disabled = busy;
     elBtnPin.disabled = busy;
+    elBtnReloadClip.disabled = busy;
     elBtnTrack.classList.toggle("cancel", busy);
     elBtnTrackLabel.textContent = busy ? "Cancel" : "Track & Stabilize";
   }
@@ -188,6 +190,29 @@
       : "Pin current selection so it won't change when clicking other clips";
   });
 
+  // Manual Reload Clip button (loads active timeline selection cleanly without resetting UI settings)
+  elBtnReloadClip.addEventListener("click", async () => {
+    if (state.busy) return;
+    state.pinned = false;
+    elBtnPin.classList.remove("pinned");
+    setProgress(0);
+    setStatus("Reading timeline selection...");
+    try {
+      const res = await evalScript("FaceTrackerHost.getSelection()");
+      if (res && res.ok && res.clips && res.clips.length > 0) {
+        state.selection = res;
+        renderSelection(res);
+        setStatus(`Loaded: ${res.label} (${res.clips.length} clip${res.clips.length === 1 ? "" : "s"}).`);
+      } else {
+        state.selection = null;
+        renderSelection(null);
+        setStatus((res && res.error) || "Select a clip or nest on the timeline.", "err");
+      }
+    } catch (e) {
+      setStatus(e.message, "err");
+    }
+  });
+
   // Render selection card
   function renderSelection(sel) {
     if (!sel || !sel.clips || sel.clips.length === 0) {
@@ -229,8 +254,13 @@
       const res = await evalScript("FaceTrackerHost.getSelection()");
       if (res && res.ok && res.clips && res.clips.length > 0) {
         if (!state.selection || state.selection.fingerprint !== res.fingerprint || state.selection.clips.length !== res.clips.length) {
+          const hadPrev = Boolean(state.selection);
           state.selection = res;
           renderSelection(res);
+          if (hadPrev) {
+            setProgress(0);
+            setStatus(`Selected: ${res.label}. Ready to track.`);
+          }
         }
       }
       // NOTE: If res.empty is true (user clicked empty space or inside panel),

@@ -17,6 +17,7 @@ namespace FaceTrackerSetup
         private readonly Button btnInstall;
         private readonly Button btnUninstall;
         private readonly Label lblPath;
+        private bool installedThisSession = false;
 
         public InstallerForm()
         {
@@ -46,7 +47,7 @@ namespace FaceTrackerSetup
 
             var subtitle = new Label
             {
-                Text = "v2.0 · Local MediaPipe Face Landmarker · Zero Python Required",
+                Text = "v2.0.1 · Local MediaPipe Face Landmarker · Zero Python Required",
                 Font = new Font("Segoe UI", 9f),
                 ForeColor = Color.FromArgb(147, 147, 163),
                 Location = new Point(26, 50),
@@ -100,7 +101,11 @@ namespace FaceTrackerSetup
                 Cursor = Cursors.Hand
             };
             btnInstall.FlatAppearance.BorderSize = 0;
-            btnInstall.Click += async (s, e) => await DoInstall();
+            btnInstall.Click += async (s, e) =>
+            {
+                if (installedThisSession) { Close(); return; }
+                await DoInstall();
+            };
 
             btnUninstall = new Button
             {
@@ -194,7 +199,11 @@ namespace FaceTrackerSetup
                 });
 
                 UpdateStatus("Installed! Restart Premiere Pro -> Window -> Extensions -> Face Tracker.", 100, Color.FromArgb(52, 211, 153));
-                btnInstall.Text = "Reinstall";
+                installedThisSession = true;
+                btnInstall.Text = "OK";
+                btnInstall.BackColor = Color.FromArgb(16, 185, 129);
+                btnUninstall.Visible = false;
+                btnInstall.Width = 412;
             }
             catch (Exception ex)
             {

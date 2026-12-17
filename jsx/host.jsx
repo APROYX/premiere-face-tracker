@@ -240,7 +240,15 @@ var FaceTrackerHost = (function () {
                 for (var i = 0; i < selected.length; i++) {
                     var entry = selected[i];
                     var cl = entry.clip;
-                    fpParts.push(entry.trackIndex + ":" + entry.clipIndex + ":" + cl.start.seconds.toFixed(3));
+                    var mp = "";
+                    try { if (cl.projectItem) mp = cl.projectItem.getMediaPath(); } catch (e) {}
+                    fpParts.push(
+                        entry.trackIndex + ":" + entry.clipIndex + ":" +
+                        cl.name + ":" +
+                        cl.start.seconds.toFixed(3) + ":" +
+                        cl.inPoint.seconds.toFixed(3) + ":" +
+                        cl.outPoint.seconds.toFixed(3) + ":" + mp
+                    );
 
                     var nested = findNestedSequence(cl.projectItem);
                     if (nested) {
