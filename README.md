@@ -6,7 +6,7 @@
 
 **After Effects–style Face Lock & Motion Stabilization, right inside Premiere Pro — 100% local, offline, and free.**
 
-[![Latest Release](https://img.shields.io/github/v/release/APROYX/premiere-face-tracker?style=for-the-badge&color=2563eb&label=Download%20v2.0)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/APROYX/premiere-face-tracker?style=for-the-badge&color=2563eb&label=Download%20Latest)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
 [![Premiere Pro](https://img.shields.io/badge/Premiere%20Pro-2020%2B%20(CEP)-9999ff?style=for-the-badge&logo=adobepremierepro&logoColor=white)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
 [![100% Local](https://img.shields.io/badge/AI%20Engine-MediaPipe%20Local-38bdf8?style=for-the-badge)](https://github.com/APROYX/premiere-face-tracker)
 [![Windows EXE](https://img.shields.io/badge/Windows-EXE%20Installer-34d399?style=for-the-badge)](https://github.com/APROYX/premiere-face-tracker/releases/latest)
@@ -36,13 +36,23 @@ Face Tracker uses **MediaPipe Face Landmarker (468 landmarks)** locally on your 
   <img src="assets/panel-preview.png" alt="Face Tracker v2.0 Premiere Pro Panel UI" width="92%" />
 </div>
 
-*Left: Nested Sequence with 48 cuts auto-detected and tracked in one go. Right: Custom Target Pad with pinned clip selection.*
+*Left: Nested Sequence with 48 cuts + **Select Face** portrait picker (click any detected person to lock onto them). Right: Custom Target Pad with pinned clip selection.*
+
+---
+
+## Multi-Person Face Detection & Picker
+
+Working with a 2-person podcast, interview, or wide cafe shot?
+1. Click **Scan Faces** in the **Select Face** section — the plugin runs a fast multi-tile wide-shot scan across your clip (even catching smaller faces in wide frames).
+2. Click the circular portrait thumbnail of the exact person you want (`Face 1`, `Face 2`, etc., or leave on `Auto`).
+3. Click **Track & Stabilize** — Face Tracker locks onto your chosen person using **position + appearance matching** and a smart wide-shot ROI fallback so it stays glued to them without jumping to anyone else.
 
 ---
 
 ## Key Features
 
-- **Face Scanner & Picker (v2.1)** — click **Scan Faces** to detect everyone in the shot, preview cropped portrait thumbnails (`Face 1`, `Face 2`, ...), and click the exact person you want to lock onto (uses position + appearance matching).
+- **Face Scanner & Portrait Picker** — click **Scan Faces** to detect everyone in close-up or wide multi-person shots, preview cropped portrait thumbnails (`Face 1`, `Face 2`, ...), and click the exact person to track.
+- **Wide-Shot Multi-Tile + Smart ROI Tracking** — automatically switches to high-res overlapping tiles & centered ROI tracking when faces are small in medium/wide 2-person frames.
 - **1-Click Windows `.exe` Installer** — bundles the standalone tracking engine (`FaceTracker-Setup.exe`). No Python, no FFmpeg, no admin rights, and **0 API tokens** required on any Windows PC.
 - **Visual Pro UI** — clear icon diagrams for **Lock Target** (`Start / AE Lock`, `Center`, `Upper 1/3 Reels`, `Custom` interactive drag pad) and face wireframes for **Track Point** (`Eyes + Bridge`, `Nose Tip`, `Face Box`).
 - **Auto-Select + Sticky Lock** — automatically detects your selected clip or nest on the timeline and keeps it selected while you tweak settings (with an optional **Pin** toggle). No manual Refresh button.

@@ -287,6 +287,78 @@ def sample_frames_for_scan(video_path: str, in_sec: float, out_sec: float, proc_
     return frames
 
 
+class _MappedLM:
+    __slots__ = ("x", "y")
+    def __init__(self, x: float, y: float):
+        self.x = x
+        self.y = y
+
+
+WIDE_TILES = (
+    (0.0, 0.0, 0.55, 0.88),
+    (0.225, 0.0, 0.55, 0.88),
+    (0.45, 0.0, 0.55, 0.88),
+)
+
+
+def detect_in_roi(landmarker_img, rgb: np.ndarray, tx: float, ty: float, tw: float, th: float):
+    """Run FaceLandmarker on a normalized crop [tx..tx+tw, ty..ty+th] and map landmarks to full-frame coords."""
+    h_img, w_img = rgb.shape[:2]
+    x0 = max(0, int(round(tx * w_img)))
+    y0 = max(0, int(round(ty * h_img)))
+    x1 = min(w_img, int(round((tx + tw) * w_img)))
+    y1 = min(h_img, int(round((ty + th) * h_img)))
+    if x1 - x0 < 32 or y1 - y0 < 32:
+        return []
+    real_tx, real_ty = x0 / w_img, y0 / h_img
+    real_tw, real_th = (x1 - x0) / w_img, (y1 - y0) / h_img
+    crop = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+    res = landmarker_img.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop))
+    mapped = []
+    if res.face_landmarks:
+        for flm in res.face_landmarks:
+            mapped.append([_MappedLM(real_tx + lm.x * real_tw, real_ty + lm.y * real_th) for lm in flm])
+    return mapped
+
+
+def detect_faces_wide(landmarker_img, rgb: np.ndarray, anchor_mode: str, hint_xy=None):
+    """Detect faces on both close-up and wide/medium shots via full-frame + smart ROI / overlapping tiles."""
+    found = []
+
+    def add_unique(flm_list):
+        for flm in flm_list:
+            fx, fy = landmark_anchor(flm, anchor_mode)
+            dup = False
+            for existing in found:
+                ex, ey = landmark_anchor(existing, anchor_mode)
+                if math.hypot(fx - ex, fy - ey) < 0.08:
+                    dup = True
+                    break
+            if not dup:
+                found.append(flm)
+
+    # If we have a position hint during tracking, try a single fast centered ROI first
+    if hint_xy is not None:
+        hx, hy = hint_xy
+        tw, th = 0.48, 0.72
+        tx = max(0.0, min(1.0 - tw, hx - tw * 0.5))
+        ty = max(0.0, min(1.0 - th, hy - th * 0.45))
+        add_unique(detect_in_roi(landmarker_img, rgb, tx, ty, tw, th))
+        if found:
+            return found
+
+    # Full-frame pass (close-ups & standard medium shots)
+    res_full = landmarker_img.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+    if res_full.face_landmarks:
+        add_unique(res_full.face_landmarks)
+
+    # Overlapping wide-shot tiles (catches smaller faces in 2-person / podcast / wide frames)
+    for tx, ty, tw, th in WIDE_TILES:
+        add_unique(detect_in_roi(landmarker_img, rgb, tx, ty, tw, th))
+
+    return found
+
+
 def run_scan_faces(args, model_path: Path, proc_w: int, proc_h: int):
     """Scan sampled frames, cluster unique people, and output clickable face thumbnails."""
     print("STATUS:Scanning clip for faces...", flush=True)
@@ -299,52 +371,49 @@ def run_scan_faces(args, model_path: Path, proc_w: int, proc_h: int):
         base_options=base_options,
         running_mode=mp_vision.RunningMode.IMAGE,
         num_faces=6,
-        min_face_detection_confidence=0.45,
-        min_face_presence_confidence=0.45,
+        min_face_detection_confidence=0.32,
+        min_face_presence_confidence=0.32,
     )
 
     clusters = []
     with mp_vision.FaceLandmarker.create_from_options(options) as landmarker:
         for s_idx, (t_sec, rgb) in enumerate(samples):
-            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
-            res = landmarker.detect(mp_img)
-            if res.face_landmarks:
-                for lm in res.face_landmarks:
-                    fx, fy = landmark_anchor(lm, args.anchor)
-                    area = face_area(lm)
-                    hist = extract_face_hist(rgb, lm)
-                    # Match against existing clusters
-                    best_c = None
-                    best_score = -1.0
-                    for c in clusters:
-                        dist = math.hypot(fx - c["x"], fy - c["y"])
-                        corr = hist_similarity(hist, c["hist"])
-                        same_spot = dist < 0.14
-                        same_person = corr > 0.72 and dist < 0.32
-                        if same_spot or same_person:
-                            score = corr - dist
-                            if score > best_score:
-                                best_score = score
-                                best_c = c
-                    if best_c is not None:
-                        best_c["count"] += 1
-                        if area > best_c["area"]:
-                            best_c["area"] = area
-                            best_c["x"] = fx
-                            best_c["y"] = fy
-                            best_c["hist"] = hist
-                            best_c["thumb"] = crop_face_thumb_b64(rgb, lm)
-                            best_c["time"] = t_sec
-                    else:
-                        clusters.append({
-                            "x": fx,
-                            "y": fy,
-                            "area": area,
-                            "hist": hist,
-                            "thumb": crop_face_thumb_b64(rgb, lm),
-                            "time": t_sec,
-                            "count": 1,
-                        })
+            detected_faces = detect_faces_wide(landmarker, rgb, args.anchor)
+            for lm in detected_faces:
+                fx, fy = landmark_anchor(lm, args.anchor)
+                area = face_area(lm)
+                hist = extract_face_hist(rgb, lm)
+                best_c = None
+                best_score = -1.0
+                for c in clusters:
+                    dist = math.hypot(fx - c["x"], fy - c["y"])
+                    corr = hist_similarity(hist, c["hist"])
+                    same_spot = dist < 0.14
+                    same_person = corr > 0.72 and dist < 0.32
+                    if same_spot or same_person:
+                        score = corr - dist
+                        if score > best_score:
+                            best_score = score
+                            best_c = c
+                if best_c is not None:
+                    best_c["count"] += 1
+                    if area > best_c["area"]:
+                        best_c["area"] = area
+                        best_c["x"] = fx
+                        best_c["y"] = fy
+                        best_c["hist"] = hist
+                        best_c["thumb"] = crop_face_thumb_b64(rgb, lm)
+                        best_c["time"] = t_sec
+                else:
+                    clusters.append({
+                        "x": fx,
+                        "y": fy,
+                        "area": area,
+                        "hist": hist,
+                        "thumb": crop_face_thumb_b64(rgb, lm),
+                        "time": t_sec,
+                        "count": 1,
+                    })
             print(f"PROGRESS:{int((s_idx + 1) * 100 / len(samples))}", flush=True)
 
     # Sort left-to-right so Face 1, Face 2, ... match the visual frame layout
@@ -478,7 +547,7 @@ def main():
     duration = max(0.05, args.out_sec - args.in_sec)
     total_frames = max(1, int(round(duration * args.fps)))
 
-    max_side = 640
+    max_side = 960
     scale = min(1.0, max_side / max(src_w, src_h))
     proc_w = max(64, int(round(src_w * scale)) // 2 * 2)
     proc_h = max(64, int(round(src_h * scale)) // 2 * 2)
@@ -496,10 +565,17 @@ def main():
     options = mp_vision.FaceLandmarkerOptions(
         base_options=base_options,
         running_mode=mp_vision.RunningMode.VIDEO,
-        num_faces=4,
-        min_face_detection_confidence=0.45,
-        min_face_presence_confidence=0.45,
-        min_tracking_confidence=0.45,
+        num_faces=6,
+        min_face_detection_confidence=0.35,
+        min_face_presence_confidence=0.35,
+        min_tracking_confidence=0.35,
+    )
+    img_options = mp_vision.FaceLandmarkerOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
+        running_mode=mp_vision.RunningMode.IMAGE,
+        num_faces=6,
+        min_face_detection_confidence=0.32,
+        min_face_presence_confidence=0.32,
     )
 
     raw_x = []
@@ -510,6 +586,7 @@ def main():
     prev_small = None
     prev_hist = None
     last_pct = -1
+    wide_mode_active = False
 
     def iter_frames_auto():
         yielded = 0
@@ -523,7 +600,8 @@ def main():
 
     frame_gen = iter_frames_auto()
 
-    with mp_vision.FaceLandmarker.create_from_options(options) as landmarker:
+    with mp_vision.FaceLandmarker.create_from_options(options) as landmarker, \
+         mp_vision.FaceLandmarker.create_from_options(img_options) as landmarker_img:
         for idx, rgb in frame_gen:
             if args.split_cuts:
                 cur_small = cv2.resize(rgb, (64, 36))
@@ -531,24 +609,37 @@ def main():
                 if prev_small is not None and is_scene_cut(prev_small, cur_small, prev_hist, cur_hist):
                     cut_indices.append(idx)
                     prev_xy = None
+                    wide_mode_active = False
                 prev_small = cur_small
                 prev_hist = cur_hist
 
-            ts_ms = int(round((idx / args.fps) * 1000.0))
-            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
-            result = landmarker.detect_for_video(mp_img, ts_ms)
-
             times.append(args.in_sec + idx / args.fps)
-            if result.face_landmarks:
-                picked = pick_face(result.face_landmarks, rgb, args.face_pick, args.anchor, prev_xy, target_face)
-                if picked is not None:
-                    fx, fy = picked
-                    raw_x.append(fx)
-                    raw_y.append(fy)
-                    prev_xy = (fx, fy)
-                else:
-                    raw_x.append(float("nan"))
-                    raw_y.append(float("nan"))
+            picked = None
+
+            # Fast full-frame VIDEO tracking first (unless we already know this shot needs wide-ROI tracking)
+            if not wide_mode_active:
+                ts_ms = int(round((idx / args.fps) * 1000.0))
+                mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
+                result = landmarker.detect_for_video(mp_img, ts_ms)
+                if result.face_landmarks:
+                    picked = pick_face(result.face_landmarks, rgb, args.face_pick, args.anchor, prev_xy, target_face)
+
+            # Wide-shot ROI fallback (handles medium/wide 2-person shots where full-frame short-range misses)
+            if picked is None:
+                hint = prev_xy if prev_xy is not None else (
+                    (float(target_face["x"]), float(target_face["y"])) if target_face is not None else None
+                )
+                wide_faces = detect_faces_wide(landmarker_img, rgb, args.anchor, hint_xy=hint)
+                if wide_faces:
+                    picked = pick_face(wide_faces, rgb, args.face_pick, args.anchor, prev_xy, target_face)
+                    if picked is not None:
+                        wide_mode_active = True
+
+            if picked is not None:
+                fx, fy = picked
+                raw_x.append(fx)
+                raw_y.append(fy)
+                prev_xy = (fx, fy)
             else:
                 raw_x.append(float("nan"))
                 raw_y.append(float("nan"))
