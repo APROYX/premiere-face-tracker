@@ -42,6 +42,7 @@ Face Tracker uses **MediaPipe Face Landmarker (468 landmarks)** locally on your 
 
 ## Key Features
 
+- **Face Scanner & Picker (v2.1)** — click **Scan Faces** to detect everyone in the shot, preview cropped portrait thumbnails (`Face 1`, `Face 2`, ...), and click the exact person you want to lock onto (uses position + appearance matching).
 - **1-Click Windows `.exe` Installer** — bundles the standalone tracking engine (`FaceTracker-Setup.exe`). No Python, no FFmpeg, no admin rights, and **0 API tokens** required on any Windows PC.
 - **Visual Pro UI** — clear icon diagrams for **Lock Target** (`Start / AE Lock`, `Center`, `Upper 1/3 Reels`, `Custom` interactive drag pad) and face wireframes for **Track Point** (`Eyes + Bridge`, `Nose Tip`, `Face Box`).
 - **Auto-Select + Sticky Lock** — automatically detects your selected clip or nest on the timeline and keeps it selected while you tweak settings (with an optional **Pin** toggle). No manual Refresh button.

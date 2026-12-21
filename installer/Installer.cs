@@ -47,7 +47,7 @@ namespace FaceTrackerSetup
 
             var subtitle = new Label
             {
-                Text = "v2.0.1 · Local MediaPipe Face Landmarker · Zero Python Required",
+                Text = "v2.1.0 · Local MediaPipe Face Landmarker · Zero Python Required",
                 Font = new Font("Segoe UI", 9f),
                 ForeColor = Color.FromArgb(147, 147, 163),
                 Location = new Point(26, 50),

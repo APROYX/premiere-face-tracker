@@ -8,6 +8,7 @@ Local MediaPipe Face Landmarker tracker for Adobe Premiere Pro.
 """
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -188,35 +189,238 @@ def landmark_anchor(landmarks, mode: str) -> tuple[float, float]:
     return float(sum(xs) / len(xs)), float(sum(ys) / len(ys))
 
 
-def face_area(landmarks) -> float:
+def face_bbox(landmarks) -> tuple[float, float, float, float]:
     xs = [lm.x for lm in landmarks]
     ys = [lm.y for lm in landmarks]
-    return (max(xs) - min(xs)) * (max(ys) - min(ys))
+    return min(xs), min(ys), max(xs), max(ys)
 
 
-def pick_face(face_list, pick_mode: str, anchor_mode: str, prev_xy):
-    if len(face_list) == 1:
-        return landmark_anchor(face_list[0], anchor_mode)
+def face_area(landmarks) -> float:
+    x0, y0, x1, y1 = face_bbox(landmarks)
+    return max(0.0, (x1 - x0) * (y1 - y0))
 
+
+def extract_face_hist(rgb: np.ndarray, landmarks) -> np.ndarray:
+    """Compact HSV histogram of face + hair/collar region for person matching."""
+    h_img, w_img = rgb.shape[:2]
+    x0, y0, x1, y1 = face_bbox(landmarks)
+    bw, bh = max(0.02, x1 - x0), max(0.02, y1 - y0)
+    px0 = max(0, int((x0 - bw * 0.25) * w_img))
+    py0 = max(0, int((y0 - bh * 0.35) * h_img))
+    px1 = min(w_img, int((x1 + bw * 0.25) * w_img))
+    py1 = min(h_img, int((y1 + bh * 0.30) * h_img))
+    crop = rgb[py0:py1, px0:px1]
+    if crop.size == 0:
+        return np.zeros(128, dtype=np.float32)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256])
+    cv2.normalize(hist, hist, 0, 1, cv2.NORM_MINMAX)
+    return hist.flatten().astype(np.float32)
+
+
+def crop_face_thumb_b64(rgb: np.ndarray, landmarks, size: int = 96) -> str:
+    """Square portrait thumbnail of a detected face as a base64 JPEG data URL."""
+    h_img, w_img = rgb.shape[:2]
+    x0, y0, x1, y1 = face_bbox(landmarks)
+    cx = 0.5 * (x0 + x1) * w_img
+    cy = 0.5 * (y0 + y1) * h_img
+    side = max((x1 - x0) * w_img, (y1 - y0) * h_img) * 1.65
+    half = max(16.0, side * 0.5)
+    px0 = max(0, int(round(cx - half)))
+    py0 = max(0, int(round(cy - half * 1.08)))
+    px1 = min(w_img, int(round(cx + half)))
+    py1 = min(h_img, int(round(cy + half * 0.92)))
+    crop = rgb[py0:py1, px0:px1]
+    if crop.size == 0:
+        return ""
+    thumb = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
+    bgr = cv2.cvtColor(thumb, cv2.COLOR_RGB2BGR)
+    ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+    if not ok:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def hist_similarity(h1: np.ndarray, h2: np.ndarray) -> float:
+    if h1.size == 0 or h2.size == 0:
+        return 0.0
+    return float(cv2.compareHist(h1.astype(np.float32), h2.astype(np.float32), cv2.HISTCMP_CORREL))
+
+
+def sample_frames_for_scan(video_path: str, in_sec: float, out_sec: float, proc_w: int, proc_h: int, count: int = 6):
+    """Grab `count` evenly spaced RGB frames quickly for face scanning."""
+    duration = max(0.05, out_sec - in_sec)
+    if count <= 1 or duration < 0.25:
+        sample_ts = [in_sec + duration * 0.5]
+    else:
+        sample_ts = [in_sec + duration * (i + 0.5) / count for i in range(count)]
+
+    frames = []
+    cap = cv2.VideoCapture(video_path)
+    if cap.isOpened():
+        src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        for t in sample_ts:
+            if t > 0.02:
+                ok_seek = cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+                if not ok_seek:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(t * src_fps)))
+            ok, bgr = cap.read()
+            if ok and bgr is not None:
+                rgb = cv2.cvtColor(cv2.resize(bgr, (proc_w, proc_h)), cv2.COLOR_BGR2RGB)
+                frames.append((t, rgb))
+        cap.release()
+
+    if not frames and shutil.which("ffmpeg"):
+        ffmpeg = shutil.which("ffmpeg")
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        for t in sample_ts:
+            cmd = [
+                ffmpeg, "-hide_banner", "-loglevel", "error",
+                "-ss", f"{max(0.0, t):.6f}", "-i", video_path,
+                "-frames:v", "1", "-vf", f"scale={proc_w}:{proc_h}",
+                "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+            ]
+            out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, creationflags=creationflags)
+            if len(out) >= proc_w * proc_h * 3:
+                rgb = np.frombuffer(out[:proc_w * proc_h * 3], dtype=np.uint8).reshape((proc_h, proc_w, 3))
+                frames.append((t, rgb))
+    return frames
+
+
+def run_scan_faces(args, model_path: Path, proc_w: int, proc_h: int):
+    """Scan sampled frames, cluster unique people, and output clickable face thumbnails."""
+    print("STATUS:Scanning clip for faces...", flush=True)
+    samples = sample_frames_for_scan(args.video, args.in_sec, args.out_sec, proc_w, proc_h, count=6)
+    if not samples:
+        raise RuntimeError("Could not decode frames to scan faces.")
+
+    base_options = mp_python.BaseOptions(model_asset_path=str(model_path))
+    options = mp_vision.FaceLandmarkerOptions(
+        base_options=base_options,
+        running_mode=mp_vision.RunningMode.IMAGE,
+        num_faces=6,
+        min_face_detection_confidence=0.45,
+        min_face_presence_confidence=0.45,
+    )
+
+    clusters = []
+    with mp_vision.FaceLandmarker.create_from_options(options) as landmarker:
+        for s_idx, (t_sec, rgb) in enumerate(samples):
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
+            res = landmarker.detect(mp_img)
+            if res.face_landmarks:
+                for lm in res.face_landmarks:
+                    fx, fy = landmark_anchor(lm, args.anchor)
+                    area = face_area(lm)
+                    hist = extract_face_hist(rgb, lm)
+                    # Match against existing clusters
+                    best_c = None
+                    best_score = -1.0
+                    for c in clusters:
+                        dist = math.hypot(fx - c["x"], fy - c["y"])
+                        corr = hist_similarity(hist, c["hist"])
+                        same_spot = dist < 0.14
+                        same_person = corr > 0.72 and dist < 0.32
+                        if same_spot or same_person:
+                            score = corr - dist
+                            if score > best_score:
+                                best_score = score
+                                best_c = c
+                    if best_c is not None:
+                        best_c["count"] += 1
+                        if area > best_c["area"]:
+                            best_c["area"] = area
+                            best_c["x"] = fx
+                            best_c["y"] = fy
+                            best_c["hist"] = hist
+                            best_c["thumb"] = crop_face_thumb_b64(rgb, lm)
+                            best_c["time"] = t_sec
+                    else:
+                        clusters.append({
+                            "x": fx,
+                            "y": fy,
+                            "area": area,
+                            "hist": hist,
+                            "thumb": crop_face_thumb_b64(rgb, lm),
+                            "time": t_sec,
+                            "count": 1,
+                        })
+            print(f"PROGRESS:{int((s_idx + 1) * 100 / len(samples))}", flush=True)
+
+    # Sort left-to-right so Face 1, Face 2, ... match the visual frame layout
+    clusters.sort(key=lambda c: c["x"])
+    faces_out = []
+    for idx, c in enumerate(clusters[:6], start=1):
+        faces_out.append({
+            "id": idx,
+            "label": f"Face {idx}",
+            "x": round(c["x"], 4),
+            "y": round(c["y"], 4),
+            "time": round(c["time"], 3),
+            "count": c["count"],
+            "hist": [round(float(v), 5) for v in c["hist"].tolist()],
+            "thumb": c["thumb"],
+        })
+
+    with open(args.output, "w", encoding="utf-8") as f:
+        json.dump({"ok": True, "faces": faces_out}, f)
+    print("PROGRESS:100", flush=True)
+
+
+def pick_face(face_list, rgb: np.ndarray, pick_mode: str, anchor_mode: str, prev_xy, target_face=None):
     candidates = []
     for lm in face_list:
         xy = landmark_anchor(lm, anchor_mode)
         area = face_area(lm)
-        candidates.append((xy, area))
+        candidates.append((lm, xy, area))
+
+    if target_face is not None:
+        t_xy = (float(target_face["x"]), float(target_face["y"]))
+        t_hist = np.array(target_face.get("hist", []), dtype=np.float32)
+
+        # If we already have a frame-to-frame continuity lock, stay glued to that person
+        if prev_xy is not None:
+            scored = []
+            for lm, xy, area in candidates:
+                dist = math.hypot(xy[0] - prev_xy[0], xy[1] - prev_xy[1])
+                if dist < 0.22:
+                    corr = hist_similarity(extract_face_hist(rgb, lm), t_hist) if t_hist.size else 0.5
+                    scored.append((corr * 0.35 - dist, xy))
+            if scored:
+                return max(scored, key=lambda s: s[0])[1]
+
+        # Initial lock or re-acquire after cut/occlusion: match by appearance + position
+        best_xy = None
+        best_score = -999.0
+        for lm, xy, area in candidates:
+            dist = math.hypot(xy[0] - t_xy[0], xy[1] - t_xy[1])
+            corr = hist_similarity(extract_face_hist(rgb, lm), t_hist) if t_hist.size else 0.0
+            score = (0.60 * corr) + (0.40 * max(0.0, 1.0 - dist / 0.6))
+            if score > best_score:
+                best_score = score
+                best_xy = xy
+
+        # If only 1 face is visible and it looks completely different from the selected person, skip frame
+        if len(candidates) == 1 and t_hist.size and best_score < 0.18:
+            return None
+        return best_xy
+
+    if len(candidates) == 1:
+        return candidates[0][1]
 
     if prev_xy is not None:
         nearest = min(
             candidates,
-            key=lambda c: math.hypot(c[0][0] - prev_xy[0], c[0][1] - prev_xy[1]),
+            key=lambda c: math.hypot(c[1][0] - prev_xy[0], c[1][1] - prev_xy[1]),
         )
-        if math.hypot(nearest[0][0] - prev_xy[0], nearest[0][1] - prev_xy[1]) < 0.22:
-            return nearest[0]
+        if math.hypot(nearest[1][0] - prev_xy[0], nearest[1][1] - prev_xy[1]) < 0.22:
+            return nearest[1]
 
     if pick_mode == "center":
-        best = min(candidates, key=lambda c: math.hypot(c[0][0] - 0.5, c[0][1] - 0.5))
+        best = min(candidates, key=lambda c: math.hypot(c[1][0] - 0.5, c[1][1] - 0.5))
     else:
-        best = max(candidates, key=lambda c: c[1])
-    return best[0]
+        best = max(candidates, key=lambda c: c[2])
+    return best[1]
 
 
 def interpolate_gaps(arr: np.ndarray) -> np.ndarray:
@@ -263,6 +467,8 @@ def main():
     p.add_argument("--step", type=int, default=1)
     p.add_argument("--face-pick", choices=["largest", "center"], default="largest")
     p.add_argument("--split-cuts", action="store_true", help="Detect hard scene cuts and isolate smoothing per shot")
+    p.add_argument("--scan-faces", action="store_true", help="Scan clip for unique faces and output thumbnails JSON")
+    p.add_argument("--target-face-file", default="", help="JSON file describing the specific user-selected face to track")
     p.add_argument("--output", required=True)
     args = p.parse_args()
 
@@ -276,6 +482,15 @@ def main():
     scale = min(1.0, max_side / max(src_w, src_h))
     proc_w = max(64, int(round(src_w * scale)) // 2 * 2)
     proc_h = max(64, int(round(src_h * scale)) // 2 * 2)
+
+    if args.scan_faces:
+        run_scan_faces(args, model_path, proc_w, proc_h)
+        return
+
+    target_face = None
+    if args.target_face_file and os.path.exists(args.target_face_file):
+        with open(args.target_face_file, "r", encoding="utf-8") as tf:
+            target_face = json.load(tf)
 
     base_options = mp_python.BaseOptions(model_asset_path=str(model_path))
     options = mp_vision.FaceLandmarkerOptions(
@@ -325,10 +540,15 @@ def main():
 
             times.append(args.in_sec + idx / args.fps)
             if result.face_landmarks:
-                fx, fy = pick_face(result.face_landmarks, args.face_pick, args.anchor, prev_xy)
-                raw_x.append(fx)
-                raw_y.append(fy)
-                prev_xy = (fx, fy)
+                picked = pick_face(result.face_landmarks, rgb, args.face_pick, args.anchor, prev_xy, target_face)
+                if picked is not None:
+                    fx, fy = picked
+                    raw_x.append(fx)
+                    raw_y.append(fy)
+                    prev_xy = (fx, fy)
+                else:
+                    raw_x.append(float("nan"))
+                    raw_y.append(float("nan"))
             else:
                 raw_x.append(float("nan"))
                 raw_y.append(float("nan"))

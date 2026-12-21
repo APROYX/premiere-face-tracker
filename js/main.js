@@ -49,6 +49,8 @@
     facePick: "largest",
     pinned: false,
     selection: null, // Sticky remembered selection { fingerprint, label, nestCount, clips }
+    scannedFaces: [], // Detected faces for current selection
+    selectedFaceId: null, // null = Auto, or numeric face id from scannedFaces
     busy: false,
     cancelled: false,
     activeChild: null
@@ -61,6 +63,9 @@
   const elClipMeta = document.getElementById("clipMeta");
   const elBtnReloadClip = document.getElementById("btnReloadClip");
   const elBtnPin = document.getElementById("btnPin");
+  const elBtnScanFaces = document.getElementById("btnScanFaces");
+  const elBtnScanLabel = document.getElementById("btnScanLabel");
+  const elFacePickerRow = document.getElementById("facePickerRow");
 
   const elTargetHint = document.getElementById("targetHint");
   const elCustomPadWrap = document.getElementById("customPadWrap");
@@ -107,8 +112,59 @@
     elBtnClear.disabled = busy;
     elBtnPin.disabled = busy;
     elBtnReloadClip.disabled = busy;
+    elBtnScanFaces.disabled = busy;
     elBtnTrack.classList.toggle("cancel", busy);
     elBtnTrackLabel.textContent = busy ? "Cancel" : "Track & Stabilize";
+  }
+
+  function resetFacePicker() {
+    state.scannedFaces = [];
+    state.selectedFaceId = null;
+    elFacePickerRow.innerHTML =
+      '<div class="face-empty">Click <b>Scan Faces</b> to detect people in this clip &amp; pick who to track (or leave on Auto).</div>';
+  }
+
+  function renderFacePicker() {
+    if (!state.scannedFaces || state.scannedFaces.length === 0) {
+      elFacePickerRow.innerHTML =
+        '<div class="face-empty">No faces detected in sampled frames. Try another clip or leave on Auto.</div>';
+      return;
+    }
+
+    elFacePickerRow.innerHTML = "";
+
+    // Auto chip
+    const autoBtn = document.createElement("button");
+    autoBtn.type = "button";
+    autoBtn.className = "face-chip" + (state.selectedFaceId === null ? " active" : "");
+    autoBtn.title = "Automatic (uses Multi-Face Priority setting)";
+    autoBtn.innerHTML =
+      '<div class="face-avatar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9 10h.01M15 10h.01M9.5 15a3.5 3.5 0 0 0 5 0"/></svg></div>' +
+      '<span class="flbl">Auto</span>';
+    autoBtn.addEventListener("click", () => {
+      state.selectedFaceId = null;
+      renderFacePicker();
+      setStatus("Face target: Auto (Multi-Face Priority).");
+    });
+    elFacePickerRow.appendChild(autoBtn);
+
+    // Detected face thumbnails
+    state.scannedFaces.forEach((face) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "face-chip" + (state.selectedFaceId === face.id ? " active" : "");
+      btn.title = `Lock tracking onto ${face.label}`;
+      const imgHtml = face.thumb
+        ? `<img class="face-avatar" src="${face.thumb}" alt="${face.label}">`
+        : `<div class="face-avatar">${face.id}</div>`;
+      btn.innerHTML = `${imgHtml}<span class="flbl">${face.label}</span>`;
+      btn.addEventListener("click", () => {
+        state.selectedFaceId = face.id;
+        renderFacePicker();
+        setStatus(`Selected ${face.label} to track.`, "ok");
+      });
+      elFacePickerRow.appendChild(btn);
+    });
   }
 
   // Visual icon card handlers: Lock Target
@@ -201,10 +257,12 @@
       const res = await evalScript("FaceTrackerHost.getSelection()");
       if (res && res.ok && res.clips && res.clips.length > 0) {
         state.selection = res;
+        resetFacePicker();
         renderSelection(res);
         setStatus(`Loaded: ${res.label} (${res.clips.length} clip${res.clips.length === 1 ? "" : "s"}).`);
       } else {
         state.selection = null;
+        resetFacePicker();
         renderSelection(null);
         setStatus((res && res.error) || "Select a clip or nest on the timeline.", "err");
       }
@@ -256,6 +314,7 @@
         if (!state.selection || state.selection.fingerprint !== res.fingerprint || state.selection.clips.length !== res.clips.length) {
           const hadPrev = Boolean(state.selection);
           state.selection = res;
+          resetFacePicker();
           renderSelection(res);
           if (hadPrev) {
             setProgress(0);
@@ -292,7 +351,94 @@
     return { cmd: isWin ? "python" : "python3", args: [pyScript, ...args] };
   }
 
-  function runTracker(clip, outJsonPath, onProgress) {
+  function runScanFacesForClip(clip, outJsonPath) {
+    return new Promise((resolve, reject) => {
+      const cliArgs = [
+        "--video", clip.mediaPath,
+        "--in-sec", String(clip.inSec),
+        "--out-sec", String(clip.outSec),
+        "--fps", String(clip.fps),
+        "--anchor", state.anchor,
+        "--scan-faces",
+        "--output", outJsonPath
+      ];
+      const { cmd, args } = getTrackerCommand(cliArgs);
+      const spawnOpts = { windowsHide: true };
+      if (process.platform !== "win32") {
+        spawnOpts.env = Object.assign({}, process.env, {
+          PATH: "/opt/homebrew/bin:/usr/local/bin:" + (process.env.PATH || "/usr/bin:/bin")
+        });
+      }
+      const child = spawn(cmd, args, spawnOpts);
+      state.activeChild = child;
+      let stderrBuf = "";
+
+      child.stderr.on("data", (chunk) => { stderrBuf += chunk.toString(); });
+      child.on("error", (err) => {
+        state.activeChild = null;
+        reject(new Error("Failed to launch face scanner: " + err.message));
+      });
+      child.on("close", (code) => {
+        state.activeChild = null;
+        if (code === 0) resolve();
+        else {
+          const msg = stderrBuf.trim().split(/\r?\n/).slice(-3).join(" | ");
+          reject(new Error(msg || `Face scan exited with code ${code}`));
+        }
+      });
+    });
+  }
+
+  elBtnScanFaces.addEventListener("click", async () => {
+    if (state.busy) return;
+    if (!state.pinned) {
+      try {
+        const latest = await evalScript("FaceTrackerHost.getSelection()");
+        if (latest && latest.ok && latest.clips && latest.clips.length > 0) {
+          if (!state.selection || state.selection.fingerprint !== latest.fingerprint) {
+            state.selection = latest;
+            renderSelection(latest);
+          }
+        }
+      } catch (_) {}
+    }
+    const sel = state.selection;
+    if (!sel || !sel.clips || sel.clips.length === 0) {
+      setStatus("Select a video clip on the timeline first.", "err");
+      return;
+    }
+
+    setBusy(true);
+    elBtnScanLabel.textContent = "Scanning...";
+    setProgress(25);
+    setStatus(`Scanning ${sel.clips[0].name} for faces...`);
+
+    const outPath = path.join(os.tmpdir(), `ppro_facescan_${Date.now()}.json`);
+    try {
+      await runScanFacesForClip(sel.clips[0], outPath);
+      const data = JSON.parse(fs.readFileSync(outPath, "utf8"));
+      state.scannedFaces = data.faces || [];
+      state.selectedFaceId = state.scannedFaces.length === 1 ? state.scannedFaces[0].id : null;
+      renderFacePicker();
+      setProgress(100);
+      if (state.scannedFaces.length === 0) {
+        setStatus("No faces found in sampled frames.", "err");
+      } else {
+        setStatus(
+          `Found ${state.scannedFaces.length} face${state.scannedFaces.length === 1 ? "" : "s"} — click one to lock onto them.`,
+          "ok"
+        );
+      }
+    } catch (e) {
+      setStatus(e.message, "err");
+    } finally {
+      try { fs.unlinkSync(outPath); } catch (_) {}
+      elBtnScanLabel.textContent = "Scan Faces";
+      setBusy(false);
+    }
+  });
+
+  function runTracker(clip, outJsonPath, targetFacePath, onProgress) {
     return new Promise((resolve, reject) => {
       const cliArgs = [
         "--video", clip.mediaPath,
@@ -319,6 +465,9 @@
 
       if (elSplitCuts.checked) {
         cliArgs.push("--split-cuts");
+      }
+      if (targetFacePath) {
+        cliArgs.push("--target-face-file", targetFacePath);
       }
 
       const { cmd, args } = getTrackerCommand(cliArgs);
@@ -437,36 +586,56 @@
       let trackedClips = 0;
       let skippedClips = 0;
 
-      for (let i = 0; i < clips.length; i++) {
-        if (state.cancelled) break;
-        const clip = clips[i];
-        const prefix = clips.length > 1 ? `[${i + 1}/${clips.length}] ` : "";
-        setStatus(`${prefix}Tracking ${clip.name}...`);
-
-        const outPath = path.join(os.tmpdir(), `ppro_facetrack_${Date.now()}_${i}.json`);
-        await runTracker(clip, outPath, (pct) => {
-          const overall = ((i + pct / 100) / clips.length) * 100;
-          setProgress(overall);
-          setStatus(`${prefix}Tracking ${clip.name} · ${Math.round(pct)}%`);
-        });
-
-        setStatus(`${prefix}Writing keyframes...`);
-        const escapedPath = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        const escapedSeqId = String(clip.seqId || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        const applyRes = await evalScript(
-          `FaceTrackerHost.applyKeyframesFromFile("${escapedSeqId}", ${clip.trackIndex}, ${clip.clipIndex}, "${escapedPath}")`
-        );
-
-        try { fs.unlinkSync(outPath); } catch (_) {}
-
-        if (!applyRes.ok) {
-          throw new Error(`${prefix}${applyRes.error || "Failed applying keyframes."}`);
+      // Write selected target face signature once if user picked a specific face
+      let targetFacePath = "";
+      if (state.selectedFaceId !== null) {
+        const chosen = state.scannedFaces.find((f) => f.id === state.selectedFaceId);
+        if (chosen) {
+          targetFacePath = path.join(os.tmpdir(), `ppro_targetface_${Date.now()}.json`);
+          fs.writeFileSync(
+            targetFacePath,
+            JSON.stringify({ x: chosen.x, y: chosen.y, hist: chosen.hist || [] }),
+            "utf8"
+          );
         }
-        if (applyRes.skipped || applyRes.count === 0) {
-          skippedClips++;
-        } else {
-          trackedClips++;
-          totalKeys += applyRes.count;
+      }
+
+      try {
+        for (let i = 0; i < clips.length; i++) {
+          if (state.cancelled) break;
+          const clip = clips[i];
+          const prefix = clips.length > 1 ? `[${i + 1}/${clips.length}] ` : "";
+          setStatus(`${prefix}Tracking ${clip.name}...`);
+
+          const outPath = path.join(os.tmpdir(), `ppro_facetrack_${Date.now()}_${i}.json`);
+          await runTracker(clip, outPath, targetFacePath, (pct) => {
+            const overall = ((i + pct / 100) / clips.length) * 100;
+            setProgress(overall);
+            setStatus(`${prefix}Tracking ${clip.name} · ${Math.round(pct)}%`);
+          });
+
+          setStatus(`${prefix}Writing keyframes...`);
+          const escapedPath = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const escapedSeqId = String(clip.seqId || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const applyRes = await evalScript(
+            `FaceTrackerHost.applyKeyframesFromFile("${escapedSeqId}", ${clip.trackIndex}, ${clip.clipIndex}, "${escapedPath}")`
+          );
+
+          try { fs.unlinkSync(outPath); } catch (_) {}
+
+          if (!applyRes.ok) {
+            throw new Error(`${prefix}${applyRes.error || "Failed applying keyframes."}`);
+          }
+          if (applyRes.skipped || applyRes.count === 0) {
+            skippedClips++;
+          } else {
+            trackedClips++;
+            totalKeys += applyRes.count;
+          }
+        }
+      } finally {
+        if (targetFacePath) {
+          try { fs.unlinkSync(targetFacePath); } catch (_) {}
         }
       }
 
